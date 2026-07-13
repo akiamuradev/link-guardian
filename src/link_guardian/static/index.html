@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Link Guardian — анализ риска URL</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="hero">
+      <p class="eyebrow">LOCAL URL INTELLIGENCE</p>
+      <h1>Link <span>Guardian</span></h1>
+      <p class="lead">Разбирает сигналы риска ссылки и показывает, из чего сложилась оценка.</p>
+    </header>
+
+    <section class="panel analyzer" aria-labelledby="analyzer-title">
+      <div>
+        <h2 id="analyzer-title">Проверить URL</h2>
+        <p>Мы читаем только заголовки ответа. Файлы и содержимое страниц не загружаются.</p>
+      </div>
+      <form id="analysis-form">
+        <label for="url">HTTP(S) адрес</label>
+        <div class="input-row">
+          <input id="url" name="url" type="url" inputmode="url"
+                 placeholder="https://example.com/path" maxlength="2048" required>
+          <button type="submit">Анализировать</button>
+        </div>
+        <p id="form-status" class="status" role="status" aria-live="polite"></p>
+      </form>
+    </section>
+
+    <section id="result" class="panel result" hidden aria-live="polite">
+      <div class="score-block">
+        <div id="score" class="score">0</div>
+        <div><p class="score-label">РИСК ИЗ 100</p><h2 id="verdict"></h2></div>
+      </div>
+      <p id="analyzed-url" class="url-value"></p>
+      <h3>Почему такая оценка</h3>
+      <ul id="reasons" class="reasons"></ul>
+      <p id="disclaimer" class="disclaimer"></p>
+    </section>
+
+    <section class="principles">
+      <article><strong>01</strong><h3>Объяснимо</h3><p>Каждый балл привязан к конкретному сигналу.</p></article>
+      <article><strong>02</strong><h3>Без исполнения</h3><p>JavaScript и файлы никогда не запускаются.</p></article>
+      <article><strong>03</strong><h3>SSRF guard</h3><p>DNS проверяется перед каждым сетевым переходом.</p></article>
+    </section>
+  </main>
+</body>
+</html>
