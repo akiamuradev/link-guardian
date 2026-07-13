@@ -1,0 +1,42 @@
+# Local configuration and secrets
+.env
+.env.local
+.env.*.local
+
+# Python environments and bytecode
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+
+# Test, type-checker and coverage artifacts
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Local databases and runtime output
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# IDE and operating-system metadata
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Temporary and Codex workspace files
+*.tmp
+*.temp
+*.bak
+*.swp
+*~
+.agents/
+.codex/
+work/
+outputs/
