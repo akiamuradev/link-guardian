@@ -160,3 +160,33 @@ def test_identical_inputs_produce_identical_output_and_sorted_reasons() -> None:
 
     assert first == second
     assert [reason.score_delta for reason in first.reasons] == [20, 0]
+
+
+def test_urlhaus_flag_is_not_confirmed_when_provider_is_untrusted() -> None:
+    reputation = ReputationResult(provider="urlhaus", flagged=True, confidence=0.9)
+
+    result = ScoringEngine(_policy(trusted=frozenset({"mock"}))).score([], [reputation], _COMPLETE)
+
+    assert result.risk_score == 60
+    assert result.verdict is Verdict.SUSPICIOUS
+
+
+def test_urlhaus_flag_is_confirmed_only_when_explicitly_trusted() -> None:
+    reputation = ReputationResult(provider="urlhaus", flagged=True, confidence=0.9)
+
+    result = ScoringEngine(_policy(trusted=frozenset({"urlhaus"}))).score(
+        [], [reputation], _COMPLETE
+    )
+
+    assert result.risk_score == 100
+    assert result.verdict is Verdict.KNOWN_MALICIOUS
+
+
+def test_no_results_does_not_reduce_existing_score() -> None:
+    reputation = ReputationResult(provider="urlhaus", flagged=False, confidence=0)
+
+    result = ScoringEngine(_policy(weight=20)).score([_finding()], [reputation], _COMPLETE)
+
+    assert result.risk_score == 20
+    clear_reason = next(reason for reason in result.reasons if reason.code == "reputation_clear")
+    assert clear_reason.score_delta == 0

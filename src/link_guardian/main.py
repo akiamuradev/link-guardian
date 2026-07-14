@@ -16,7 +16,7 @@ from link_guardian.network.client import SafeURLClient
 from link_guardian.network.dns_guard import DNSGuard, DNSPythonResolver
 from link_guardian.network.transport import PinnedAddressTransport
 from link_guardian.repositories.sqlalchemy import SQLAlchemyAnalysisRepository
-from link_guardian.reputation.mock import MockReputationProvider
+from link_guardian.reputation.factory import reputation_provider_lifespan
 from link_guardian.scoring import ScoringEngine, ScoringPolicy
 from link_guardian.services.analysis import AnalysisService
 from link_guardian.url_normalization import URLNormalizer
@@ -31,9 +31,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-        if active_settings.reputation_provider != "mock":
-            raise RuntimeError("Для MVP поддерживается только reputation provider 'mock'.")
-
         engine = create_engine(active_settings.database_url)
         try:
             await validate_database_schema(engine)
@@ -48,16 +45,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 max_redirects=active_settings.max_redirects,
                 normalizer=normalizer,
             )
-            application.state.analysis_repository = repository
-            application.state.analysis_service = AnalysisService(
-                normalizer,
-                LexicalURLAnalyzer.from_settings(active_settings),
-                [MockReputationProvider()],
-                network_client,
-                ScoringEngine(ScoringPolicy.from_settings(active_settings)),
-                repository,
-            )
-            yield
+            async with reputation_provider_lifespan(active_settings) as reputation_provider:
+                application.state.analysis_repository = repository
+                application.state.analysis_service = AnalysisService(
+                    normalizer,
+                    LexicalURLAnalyzer.from_settings(active_settings),
+                    [reputation_provider],
+                    network_client,
+                    ScoringEngine(ScoringPolicy.from_settings(active_settings)),
+                    repository,
+                )
+                yield
         finally:
             await engine.dispose()
 

@@ -7,6 +7,15 @@ from alembic.config import Config
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture(autouse=True)
+def isolate_reputation_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the test suite independent from a developer's ignored local .env."""
+
+    monkeypatch.setenv("LINK_GUARDIAN_REPUTATION_PROVIDER", "mock")
+    monkeypatch.setenv("LINK_GUARDIAN_URLHAUS_AUTH_KEY", "")
+    monkeypatch.setenv("LINK_GUARDIAN_SCORING_TRUSTED_REPUTATION_PROVIDERS", '["mock"]')
+
+
 @pytest.fixture
 def database_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     """Create an isolated SQLite database by applying the real Alembic migrations."""

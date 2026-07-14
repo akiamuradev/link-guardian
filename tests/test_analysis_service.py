@@ -9,6 +9,7 @@ from link_guardian.domain.models import (
 )
 from link_guardian.network.client import NetworkInspection
 from link_guardian.network.errors import NetworkErrorCode, NetworkInspectionError
+from link_guardian.reputation.base import ReputationProvider
 from link_guardian.reputation.mock import MockReputationProvider
 from link_guardian.scoring import ScoringEngine, ScoringPolicy
 from link_guardian.services.analysis import AnalysisService
@@ -68,12 +69,17 @@ class UnavailableProvider:
         return ReputationResult(provider="offline", status=ReputationStatus.UNAVAILABLE)
 
 
+class FlaggedURLhausProvider:
+    async def check(self, url: str) -> ReputationResult:
+        return ReputationResult(provider="urlhaus", flagged=True, confidence=0.9)
+
+
 def _service(
     repository: MemoryRepository,
     network_client: SuccessfulNetworkClient | DowngradeNetworkClient | FailingNetworkClient,
     *,
     normalizer: URLNormalizer | None = None,
-    providers: list[MockReputationProvider | UnavailableProvider] | None = None,
+    providers: list[ReputationProvider] | None = None,
 ) -> AnalysisService:
     settings = Settings()
     return AnalysisService(
@@ -172,3 +178,18 @@ async def test_unavailable_reputation_makes_analysis_inconclusive() -> None:
     assert result.risk_score == 0
     assert result.verdict is Verdict.INCONCLUSIVE
     assert any(reason.code == "reputation_unavailable" for reason in result.reasons)
+
+
+async def test_urlhaus_result_flows_through_service_without_becoming_trusted() -> None:
+    repository = MemoryRepository()
+    service = _service(
+        repository,
+        SuccessfulNetworkClient(),
+        providers=[FlaggedURLhausProvider()],
+    )
+
+    result = await service.analyze("https://example.com/")
+
+    assert result.verdict is Verdict.SUSPICIOUS
+    assert result.risk_score == 55
+    assert any(reason.code == "reputation_flagged" for reason in result.reasons)
