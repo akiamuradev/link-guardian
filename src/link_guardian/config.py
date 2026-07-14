@@ -1,8 +1,9 @@
 """Application configuration loaded from environment variables."""
 
 from functools import lru_cache
+from typing import Literal
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -53,7 +54,10 @@ class Settings(BaseSettings):
         default="sqlite+aiosqlite:///./link_guardian.db",
         validation_alias=AliasChoices("DATABASE_URL", "LINK_GUARDIAN_DATABASE_URL"),
     )
-    reputation_provider: str = "mock"
+    reputation_provider: Literal["mock", "urlhaus", "disabled"] = "mock"
+    urlhaus_auth_key: SecretStr | None = None
+    urlhaus_api_url: str = "https://urlhaus-api.abuse.ch/v1/url/"
+    urlhaus_timeout_seconds: float = Field(default=3.0, gt=0, le=10)
     request_timeout_seconds: float = Field(default=3.0, gt=0, le=10)
     dns_lifetime_seconds: float = Field(default=2.0, gt=0, le=10)
     max_redirects: int = Field(default=5, ge=0, le=10)
@@ -85,6 +89,30 @@ class Settings(BaseSettings):
     scoring_confirmed_malicious_score: int = Field(default=100, ge=0, le=100)
     scoring_trusted_reputation_providers: tuple[str, ...] = ("mock",)
     user_agent: str = "link-guardian/0.1"
+
+    @field_validator("urlhaus_auth_key", mode="before")
+    @classmethod
+    def _empty_urlhaus_key_is_missing(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("urlhaus_api_url")
+    @classmethod
+    def _require_official_urlhaus_endpoint(cls, value: str) -> str:
+        official_endpoint = "https://urlhaus-api.abuse.ch/v1/url/"
+        if value != official_endpoint:
+            raise ValueError("URLhaus API URL must be the official URL lookup endpoint.")
+        return value
+
+    @model_validator(mode="after")
+    def _require_urlhaus_key(self) -> "Settings":
+        if self.reputation_provider == "urlhaus" and self.urlhaus_auth_key is None:
+            raise ValueError(
+                "URLhaus mode requires LINK_GUARDIAN_URLHAUS_AUTH_KEY; "
+                "set it in .env or select mock/disabled mode."
+            )
+        return self
 
 
 @lru_cache

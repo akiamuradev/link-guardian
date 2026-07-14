@@ -14,3 +14,19 @@ def test_analysis_result_contains_explanation_and_disclaimer() -> None:
 
     assert result.reasons
     assert "не гарантирует" in result.disclaimer
+
+
+def test_public_analysis_result_schema_is_unchanged_by_provider_integrations() -> None:
+    properties = set(AnalysisResult.model_json_schema()["properties"])
+
+    assert properties == {
+        "id",
+        "submitted_url",
+        "final_url",
+        "risk_score",
+        "verdict",
+        "reasons",
+        "redirect_chain",
+        "checked_at",
+        "disclaimer",
+    }

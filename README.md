@@ -28,7 +28,8 @@ Link Guardian — локальный анализатор URL, который о
 - Проверяет DNS и сетевой target до каждого запроса и каждого redirect.
 - Закрепляет TCP-соединение за заранее проверенным IP, сохраняя исходные Host и TLS SNI.
 - Не выполняет JavaScript, не запускает файлы и не скачивает тело ответа.
-- Работает без API-ключей: в проект включён только детерминированный mock reputation provider.
+- По умолчанию работает без API-ключей через детерминированный mock provider; URLhaus
+  подключается явно и опционально.
 - Сохраняет результаты в SQLite через SQLAlchemy и Alembic.
 
 ## О проекте
@@ -43,14 +44,14 @@ Link Guardian — локальный анализатор URL, который о
 1. извлекает детерминированные и объяснимые лексические признаки;
 2. выполняет безопасную сетевую проверку заголовков;
 3. отдельно валидирует каждый redirect target;
-4. получает тестовый `ReputationResult` от mock provider;
+4. получает нормализованный `ReputationResult` от выбранного provider;
 5. передаёт сигналы отдельному `ScoringEngine`;
 6. формирует score, verdict и отсортированные reasons;
 7. сохраняет результат и redirect chain в SQLite.
 
-Настоящий внешний reputation provider в текущей версии не подключён. Mock provider
-нужен для локальной разработки, архитектурных тестов и демонстрации `ReputationProvider`
-Protocol без секретов и сторонних API.
+По умолчанию используется полностью локальный mock provider. Опциональный адаптер URLhaus
+проверяет конкретный уже нормализованный URL через официальный API и не загружает payloads.
+Режим `disabled` позволяет явно отключить reputation lookup без скрытого перехода на mock.
 
 ## Что демонстрирует проект
 
@@ -63,7 +64,8 @@ Protocol без секретов и сторонних API.
 - Нормализацию IDNA и поддержку IPv4/IPv6.
 - Детерминированный lexical analysis и единый `Finding` contract.
 - Конфигурируемый `ScoringEngine` с весами, caps и порогами verdict.
-- `ReputationProvider` Protocol и локальный mock provider.
+- `ReputationProvider` Protocol, локальные mock/disabled implementations и опциональный
+  адаптер URLhaus.
 - SSRF-защиту и блокировку private, loopback, link-local, multicast, reserved и
   unspecified адресов, включая IPv4-mapped IPv6.
 - DNS pinning и защиту от DNS rebinding/TOCTOU.
@@ -158,7 +160,7 @@ reputation results и сведения о полноте анализа. Score �
 | Safe HTTP client | `src/link_guardian/network/` | DNS guard, pinned transport и redirects |
 | Scoring | `src/link_guardian/scoring.py` | Веса, caps, verdict и compatibility reasons |
 | Analysis service | `src/link_guardian/services/analysis.py` | Оркестрация полного анализа |
-| Reputation | `src/link_guardian/reputation/` | Protocol и mock implementation |
+| Reputation | `src/link_guardian/reputation/` | Protocol, mock/disabled modes и URLhaus adapter |
 | Repository | `src/link_guardian/repositories/` | Сохранение и чтение истории |
 | API | `src/link_guardian/api/` | Анализ URL, история и health endpoints |
 | Web UI | `src/link_guardian/static/` | Локальная форма анализа и вывод результата |
@@ -177,7 +179,8 @@ reputation results и сведения о полноте анализа. Score �
 
 ## Быстрый запуск
 
-Понадобятся Git и Python 3.12 или новее. API-ключи для текущего mock provider не нужны.
+Понадобятся Git и Python 3.12 или новее. Для режима mock, используемого по умолчанию,
+API-ключи не нужны.
 
 ### 1. Клонируйте проект и создайте окружение
 
@@ -247,6 +250,60 @@ uvicorn link_guardian.main:app --reload
 - Swagger UI: `http://127.0.0.1:8000/docs`;
 - OpenAPI schema: `http://127.0.0.1:8000/openapi.json`;
 - health check: `http://127.0.0.1:8000/health`.
+
+## Real reputation provider: URLhaus
+
+[URLhaus](https://urlhaus.abuse.ch/) — опциональная внешняя интеграция. Проект продолжает
+работать в автономном `mock` mode по умолчанию. Для URLhaus необходимо самостоятельно
+получить `Auth-Key` через официальный [Authentication Portal](https://auth.abuse.ch/), затем
+задать локально:
+
+```env
+LINK_GUARDIAN_REPUTATION_PROVIDER=urlhaus
+LINK_GUARDIAN_URLHAUS_AUTH_KEY=replace-me
+LINK_GUARDIAN_URLHAUS_API_URL=https://urlhaus-api.abuse.ch/v1/url/
+LINK_GUARDIAN_URLHAUS_TIMEOUT_SECONDS=3.0
+```
+
+Ключ хранится как `SecretStr`, передаётся только в HTTP-заголовке `Auth-Key` и не должен
+попадать в Git. URL отправляется как form field официальному endpoint. Клиент не использует
+системные proxy, cookies, `Authorization`, автоматические redirects или retries; response
+читается с жёстким лимитом размера. Один HTTPX client переиспользуется в течение lifespan
+приложения и закрывается при shutdown.
+
+URLhaus ориентирован на известные URL, связанные с распространением malware payload.
+`no_results` означает только отсутствие URL в доступных результатах URLhaus — это не
+доказательство безопасности. URLhaus не является универсальным phishing detector.
+
+Link Guardian выполняет только lookup конкретного URL: он не отправляет URL как submission,
+не скачивает malware samples или payloads и не использует feeds, dumps либо download
+endpoints. При включённом URLhaus нормализованный URL, включая query values, передаётся
+стороннему сервису. Это может раскрывать токены, email, reset codes и другие чувствительные
+данные, поэтому режим следует включать только после оценки privacy-последствий.
+
+Использование Community API регулируется условиями URLhaus и
+[fair use principles](https://urlhaus.abuse.ch/api/); для коммерческого использования могут
+действовать отдельные условия.
+
+### Trust policy
+
+URLhaus намеренно не входит в trusted providers по умолчанию. Совпадение от доступного, но
+untrusted provider добавляет обычный reputation contribution, а не verdict
+`known_malicious`. Явно доверять URLhaus можно отдельной настройкой:
+
+```env
+LINK_GUARDIAN_SCORING_TRUSTED_REPUTATION_PROVIDERS=["urlhaus"]
+```
+
+После этого `available + flagged` URLhaus считается подтверждённым provider signal и может
+дать `known_malicious`. Это осознанное изменение локальной scoring policy; оно не превращает
+результат в гарантию и не расширяет URLhaus за пределы malware-distribution данных.
+
+Чтобы полностью отключить внешнюю и mock reputation-проверку:
+
+```env
+LINK_GUARDIAN_REPUTATION_PROVIDER=disabled
+```
 
 ## REST API
 
@@ -319,10 +376,15 @@ SQLite repository, Alembic revisions, DNS policy, redirect errors, DNS rebinding
 - Разрешены только порты `80`, `8080`, `443` и `8443` согласно схеме.
 - Репозиторий не содержит реальных вредоносных URL.
 - Mock reputation result не является данными внешнего threat-intelligence сервиса.
+- URLhaus lookup передаёт нормализованный URL стороннему сервису только в явно выбранном
+  `urlhaus` mode.
 
 ## Ограничения текущей версии
 
-- Подключён только локальный mock reputation provider; внешнего threat intelligence нет.
+- URLhaus является единственным реальным provider и доступен только при явной конфигурации
+  с пользовательским Auth-Key; доступность и лимиты API находятся вне контроля проекта.
+- URLhaus специализируется на malware-distribution URLs и не покрывает все виды угроз,
+  включая phishing в общем случае.
 - Лексические признаки являются эвристиками и могут давать ложные срабатывания или не
   обнаруживать риск.
 - Сетевая проверка анализирует заголовки и redirect metadata, а не содержимое страницы.
@@ -342,7 +404,7 @@ SQLite repository, Alembic revisions, DNS policy, redirect errors, DNS rebinding
 Link Guardian is a local, explainable HTTP(S) URL risk analyzer built with Python,
 FastAPI, SQLAlchemy and HTTPX. It combines canonical URL normalization, deterministic
 lexical findings, an SSRF-hardened IP-pinned HTTP client, a configurable scoring engine,
-a mock reputation provider and SQLite analysis history.
+mock/disabled reputation modes, an optional URLhaus adapter and SQLite analysis history.
 
 It is not antivirus software and does not guarantee that a URL is safe. A `low_risk`
 verdict only means that the checks performed by this version did not identify strong
