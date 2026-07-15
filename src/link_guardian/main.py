@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from link_guardian import __version__
 from link_guardian.analyzers.url_features import LexicalURLAnalyzer
 from link_guardian.api.routes import health_router, router
 from link_guardian.config import Settings, get_settings
@@ -66,7 +67,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application = FastAPI(
         title=active_settings.app_name,
         description="Объяснимая оценка риска URL без гарантий безопасности.",
-        version="0.1.0",
+        version=__version__,
         lifespan=lifespan,
     )
     application.include_router(router)

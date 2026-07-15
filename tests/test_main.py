@@ -6,6 +6,7 @@ from alembic import command
 from pydantic import SecretStr
 from pytest import MonkeyPatch
 
+from link_guardian import __version__
 from link_guardian.config import Settings
 from link_guardian.db import DatabaseSchemaError
 from link_guardian.main import create_app
@@ -13,6 +14,10 @@ from link_guardian.repositories.sqlalchemy import Base
 from link_guardian.reputation.disabled import DisabledReputationProvider
 from link_guardian.reputation.mock import MockReputationProvider
 from link_guardian.reputation.urlhaus import URLhausReputationProvider
+
+
+def test_openapi_version_uses_package_version() -> None:
+    assert create_app(Settings()).version == __version__
 
 
 async def test_app_serves_health_aliases_with_same_contract(database_url: str) -> None:

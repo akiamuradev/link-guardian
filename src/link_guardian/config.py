@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from link_guardian import __version__
 from link_guardian.observability.logging import LogFormat, LogLevel
 
 
@@ -93,7 +94,7 @@ class Settings(BaseSettings):
     scoring_high_risk_threshold: int = Field(default=70, ge=0, le=100)
     scoring_confirmed_malicious_score: int = Field(default=100, ge=0, le=100)
     scoring_trusted_reputation_providers: Annotated[tuple[str, ...], NoDecode] = ("mock",)
-    user_agent: str = "link-guardian/0.1"
+    user_agent: str = f"link-guardian/{__version__}"
 
     @field_validator("scoring_trusted_reputation_providers", mode="before")
     @classmethod

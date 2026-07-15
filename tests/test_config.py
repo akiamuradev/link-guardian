@@ -2,12 +2,17 @@ import pytest
 from pydantic import SecretStr, ValidationError
 from pytest import MonkeyPatch
 
+from link_guardian import __version__
 from link_guardian.config import Settings, get_database_url
 
 
 def test_settings_reject_unsafe_timeout() -> None:
     with pytest.raises(ValidationError):
         Settings(request_timeout_seconds=30)
+
+
+def test_default_user_agent_uses_package_version() -> None:
+    assert Settings(_env_file=None).user_agent == f"link-guardian/{__version__}"
 
 
 def test_application_and_alembic_use_same_environment_database_url(
