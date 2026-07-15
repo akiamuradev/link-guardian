@@ -53,6 +53,23 @@ def test_scoring_weights_caps_and_thresholds_are_configurable(
     assert settings.scoring_high_risk_threshold == 60
 
 
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [
+        ("urlhaus,mock", ("urlhaus", "mock")),
+        ('["mock"]', ("mock",)),
+    ],
+)
+def test_trusted_reputation_providers_accept_plain_and_json_formats(
+    monkeypatch: MonkeyPatch,
+    configured: str,
+    expected: tuple[str, ...],
+) -> None:
+    monkeypatch.setenv("LINK_GUARDIAN_SCORING_TRUSTED_REPUTATION_PROVIDERS", configured)
+
+    assert Settings().scoring_trusted_reputation_providers == expected
+
+
 def test_mock_mode_does_not_require_urlhaus_key() -> None:
     settings = Settings(reputation_provider="mock", urlhaus_auth_key=None)
 

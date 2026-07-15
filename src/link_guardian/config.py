@@ -1,10 +1,11 @@
 """Application configuration loaded from environment variables."""
 
+import json
 from functools import lru_cache
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from link_guardian.observability.logging import LogFormat, LogLevel
 
@@ -91,8 +92,20 @@ class Settings(BaseSettings):
     scoring_suspicious_threshold: int = Field(default=35, ge=0, le=100)
     scoring_high_risk_threshold: int = Field(default=70, ge=0, le=100)
     scoring_confirmed_malicious_score: int = Field(default=100, ge=0, le=100)
-    scoring_trusted_reputation_providers: tuple[str, ...] = ("mock",)
+    scoring_trusted_reputation_providers: Annotated[tuple[str, ...], NoDecode] = ("mock",)
     user_agent: str = "link-guardian/0.1"
+
+    @field_validator("scoring_trusted_reputation_providers", mode="before")
+    @classmethod
+    def _parse_trusted_reputation_providers(cls, value: object) -> object:
+        """Accept one provider, CSV, or the legacy JSON list syntax."""
+
+        if not isinstance(value, str):
+            return value
+        stripped = value.strip()
+        if stripped.startswith("["):
+            return json.loads(stripped)
+        return tuple(item.strip() for item in stripped.split(",") if item.strip())
 
     @field_validator("urlhaus_auth_key", mode="before")
     @classmethod
