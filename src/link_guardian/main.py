@@ -15,6 +15,8 @@ from link_guardian.db import create_engine, create_session_factory, validate_dat
 from link_guardian.network.client import SafeURLClient
 from link_guardian.network.dns_guard import DNSGuard, DNSPythonResolver
 from link_guardian.network.transport import PinnedAddressTransport
+from link_guardian.observability.logging import configure_logging
+from link_guardian.observability.middleware import observe_http_request_middleware
 from link_guardian.repositories.sqlalchemy import SQLAlchemyAnalysisRepository
 from link_guardian.reputation.factory import reputation_provider_lifespan
 from link_guardian.scoring import ScoringEngine, ScoringPolicy
@@ -28,6 +30,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     """Build an application with explicit dependency composition."""
 
     active_settings = settings or get_settings()
+    configure_logging(active_settings.log_level, active_settings.log_format)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -54,6 +57,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     network_client,
                     ScoringEngine(ScoringPolicy.from_settings(active_settings)),
                     repository,
+                    reputation_provider=active_settings.reputation_provider,
                 )
                 yield
         finally:
@@ -68,6 +72,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(router)
     application.include_router(health_router)
     application.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
+    application.middleware("http")(observe_http_request_middleware)
 
     @application.middleware("http")
     async def security_headers(request: Request, call_next: object) -> Response:

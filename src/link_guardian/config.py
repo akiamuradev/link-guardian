@@ -6,6 +6,8 @@ from typing import Literal
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from link_guardian.observability.logging import LogFormat, LogLevel
+
 
 def _default_scoring_weights() -> dict[str, int]:
     return {
@@ -50,6 +52,8 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "Link Guardian"
+    log_level: LogLevel = "INFO"
+    log_format: LogFormat = "json"
     database_url: str = Field(
         default="sqlite+aiosqlite:///./link_guardian.db",
         validation_alias=AliasChoices("DATABASE_URL", "LINK_GUARDIAN_DATABASE_URL"),

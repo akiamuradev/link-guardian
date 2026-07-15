@@ -1,7 +1,9 @@
 """URL analysis orchestration without embedded scoring policy."""
 
+import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from time import perf_counter
 
 from link_guardian.analyzers.url_features import LexicalURLAnalyzer
 from link_guardian.domain.models import (
@@ -13,10 +15,13 @@ from link_guardian.domain.models import (
 )
 from link_guardian.network.client import NetworkInspectionError, NetworkInspector
 from link_guardian.network.dns_guard import UnsafeTargetError
+from link_guardian.observability.metrics import observe_analysis
 from link_guardian.repositories.base import AnalysisRepository
 from link_guardian.reputation.base import ReputationProvider
 from link_guardian.scoring import AnalysisCompleteness, ScoringEngine
 from link_guardian.url_normalization import URLNormalizer
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class AnalysisService:
@@ -30,6 +35,8 @@ class AnalysisService:
         network_client: NetworkInspector,
         scoring_engine: ScoringEngine,
         repository: AnalysisRepository,
+        *,
+        reputation_provider: str = "unknown",
     ) -> None:
         self._normalizer = normalizer
         self._lexical = lexical_analyzer
@@ -37,9 +44,43 @@ class AnalysisService:
         self._network = network_client
         self._scoring = scoring_engine
         self._repository = repository
+        self._reputation_provider = reputation_provider
 
     async def analyze(self, url: str) -> AnalysisResult:
         """Run the unified deterministic analysis flow and save its result."""
+
+        started = perf_counter()
+        try:
+            result = await self._analyze(url)
+        except Exception as exc:
+            duration = perf_counter() - started
+            _LOGGER.error(
+                "URL analysis failed.",
+                extra={
+                    "event": "analysis_failed",
+                    "error_type": type(exc).__name__,
+                    "duration_ms": round(duration * 1000, 3),
+                },
+            )
+            raise
+
+        duration = perf_counter() - started
+        observe_analysis(result.verdict.value, self._reputation_provider, duration)
+        _LOGGER.info(
+            "URL analysis completed.",
+            extra={
+                "event": "analysis_completed",
+                "analysis_id": result.id,
+                "verdict": result.verdict.value,
+                "risk_score": result.risk_score,
+                "duration_ms": round(duration * 1000, 3),
+                "reputation_provider": self._reputation_provider,
+            },
+        )
+        return result
+
+    async def _analyze(self, url: str) -> AnalysisResult:
+        """Execute the analysis while the public method owns observability."""
 
         normalized = self._normalizer.normalize(url)
         findings = self._lexical.analyze(normalized)

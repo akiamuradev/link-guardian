@@ -365,6 +365,46 @@ Entrypoint с migrations подходит для одного app container. П�
 следует вынести в отдельную release job. Production credentials нужно хранить в secret
 manager или платформенном хранилище секретов, а не в `.env` или image layers.
 
+## Observability
+
+Приложение использует стандартный Python `logging`. Формат и уровень задаются через:
+
+```dotenv
+LINK_GUARDIAN_LOG_LEVEL=INFO
+LINK_GUARDIAN_LOG_FORMAT=json
+```
+
+Формат `json` предназначен для машинной обработки, а `console` — для локальной разработки.
+JSON-события содержат timestamp, level, logger, event и текущий `request_id`. Middleware
+принимает корректный `X-Request-ID` длиной до 128 символов или генерирует UUID и возвращает
+его в response:
+
+```bash
+curl -H "X-Request-ID: demo-request-123" \
+  http://127.0.0.1:8000/health
+```
+
+Endpoint `GET /metrics` отдаёт Prometheus text exposition format на основном порту:
+
+```bash
+curl http://127.0.0.1:8000/metrics
+```
+
+Экспортируются только шесть application metrics:
+
+- `link_guardian_http_requests_total`;
+- `link_guardian_http_request_duration_seconds`;
+- `link_guardian_analyses_total`;
+- `link_guardian_analysis_duration_seconds`;
+- `link_guardian_reputation_requests_total`;
+- `link_guardian_reputation_request_duration_seconds`.
+
+Metric labels ограничены HTTP method, route template, status class, verdict, provider и
+bounded outcome. Request ID, analysis ID, hostname и URL в labels не попадают. Логи также
+не содержат полный анализируемый URL, query string, request/response body, credentials,
+`DATABASE_URL` или URLhaus Auth-Key. В production доступ к `/metrics` следует ограничить
+внутренней сетью или reverse proxy.
+
 ## Real reputation provider: URLhaus
 
 [URLhaus](https://urlhaus.abuse.ch/) — опциональная внешняя интеграция. Проект продолжает

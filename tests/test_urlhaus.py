@@ -315,14 +315,18 @@ async def test_logs_never_include_auth_key_url_or_response_body(
 
     provider_logger = logging.getLogger("link_guardian.reputation.urlhaus")
     monkeypatch.setattr(provider_logger, "disabled", False)
-    monkeypatch.setattr(provider_logger, "propagate", True)
-    with caplog.at_level(logging.WARNING, logger=provider_logger.name):
-        async with client:
-            result = await provider.check(_SAFE_URL)
+    monkeypatch.setattr(provider_logger, "propagate", False)
+    provider_logger.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.WARNING, logger=provider_logger.name):
+            async with client:
+                result = await provider.check(_SAFE_URL)
+    finally:
+        provider_logger.removeHandler(caplog.handler)
 
     assert result.status is ReputationStatus.UNAVAILABLE
     logs = caplog.text
-    assert "server_error" in logs
+    assert any(getattr(record, "error_type", None) == "server_error" for record in caplog.records)
     assert _AUTH_KEY not in logs
     assert _SAFE_URL not in logs
     assert "sensitive-value" not in logs

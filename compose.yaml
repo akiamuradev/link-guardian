@@ -28,6 +28,8 @@ services:
       - .env
     environment:
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be configured}
+      LINK_GUARDIAN_LOG_LEVEL: INFO
+      LINK_GUARDIAN_LOG_FORMAT: json
     ports:
       - "8000:8000"
     healthcheck:

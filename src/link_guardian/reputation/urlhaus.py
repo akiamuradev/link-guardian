@@ -4,12 +4,14 @@ import json
 import logging
 import re
 from enum import StrEnum
+from time import perf_counter
 from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from link_guardian.domain.models import ReputationResult, ReputationStatus
+from link_guardian.observability.metrics import observe_reputation_request
 
 _LOGGER = logging.getLogger(__name__)
 _PROVIDER_NAME = "urlhaus"
@@ -76,6 +78,8 @@ class URLhausReputationProvider:
     async def check(self, url: str) -> ReputationResult:
         """Map one URLhaus API response to the provider-neutral domain contract."""
 
+        started = perf_counter()
+        status_code: int | None = None
         try:
             async with self._client.stream(
                 "POST",
@@ -84,31 +88,43 @@ class URLhausReputationProvider:
                 data={"url": url},
                 follow_redirects=False,
             ) as response:
-                status_result = self._http_status_result(response.status_code)
-                if status_result is not None:
-                    return status_result
+                status_code = response.status_code
+                status_error = self._http_status_error(status_code)
+                if status_error is not None:
+                    return self._failed(status_error, started, status_code=status_code)
                 body = await self._read_bounded_body(response)
         except httpx.ConnectTimeout:
-            return self._unavailable(_ProviderErrorCode.CONNECT_TIMEOUT)
+            return self._failed(_ProviderErrorCode.CONNECT_TIMEOUT, started)
         except httpx.ReadTimeout:
-            return self._unavailable(_ProviderErrorCode.READ_TIMEOUT)
+            return self._failed(_ProviderErrorCode.READ_TIMEOUT, started, status_code=status_code)
         except httpx.WriteTimeout:
-            return self._unavailable(_ProviderErrorCode.WRITE_TIMEOUT)
+            return self._failed(_ProviderErrorCode.WRITE_TIMEOUT, started)
         except httpx.PoolTimeout:
-            return self._unavailable(_ProviderErrorCode.POOL_TIMEOUT)
+            return self._failed(_ProviderErrorCode.POOL_TIMEOUT, started)
         except httpx.ConnectError:
-            return self._unavailable(_ProviderErrorCode.CONNECTION_ERROR)
+            return self._failed(_ProviderErrorCode.CONNECTION_ERROR, started)
         except httpx.TransportError:
-            return self._unavailable(_ProviderErrorCode.TRANSPORT_ERROR)
+            return self._failed(_ProviderErrorCode.TRANSPORT_ERROR, started)
         except _ResponseTooLargeError:
-            return self._unavailable(_ProviderErrorCode.RESPONSE_TOO_LARGE)
+            return self._failed(
+                _ProviderErrorCode.RESPONSE_TOO_LARGE,
+                started,
+                status_code=status_code,
+            )
 
         try:
             payload = json.loads(body)
             parsed = _URLhausResponse.model_validate(payload)
         except (json.JSONDecodeError, UnicodeDecodeError, ValidationError):
-            return self._unavailable(_ProviderErrorCode.MALFORMED_RESPONSE)
-        return self._map_response(parsed)
+            return self._failed(
+                _ProviderErrorCode.MALFORMED_RESPONSE,
+                started,
+                status_code=status_code,
+            )
+        result, error = self._map_response(parsed)
+        if error is not None:
+            return self._failed(error, started, status_code=status_code)
+        return self._completed(result, started, status_code=status_code)
 
     async def _read_bounded_body(self, response: httpx.Response) -> bytes:
         content_length = response.headers.get("Content-Length")
@@ -126,45 +142,51 @@ class URLhausReputationProvider:
             body.extend(chunk)
         return bytes(body)
 
-    def _http_status_result(self, status_code: int) -> ReputationResult | None:
+    @staticmethod
+    def _http_status_error(status_code: int) -> _ProviderErrorCode | None:
         if status_code == 200:
             return None
         if status_code in {401, 403}:
-            return self._unavailable(
-                _ProviderErrorCode.AUTHENTICATION_FAILED,
-                http_status=status_code,
-            )
+            return _ProviderErrorCode.AUTHENTICATION_FAILED
         if status_code == 429:
-            return self._unavailable(_ProviderErrorCode.RATE_LIMITED, http_status=status_code)
+            return _ProviderErrorCode.RATE_LIMITED
         if 500 <= status_code <= 599:
-            return self._unavailable(_ProviderErrorCode.SERVER_ERROR, http_status=status_code)
-        return self._unavailable(
-            _ProviderErrorCode.UNEXPECTED_HTTP_STATUS,
-            http_status=status_code,
-        )
+            return _ProviderErrorCode.SERVER_ERROR
+        return _ProviderErrorCode.UNEXPECTED_HTTP_STATUS
 
-    def _map_response(self, response: _URLhausResponse) -> ReputationResult:
+    def _map_response(
+        self,
+        response: _URLhausResponse,
+    ) -> tuple[ReputationResult, _ProviderErrorCode | None]:
         if response.query_status == "ok":
-            return ReputationResult(
-                provider=_PROVIDER_NAME,
-                flagged=True,
-                confidence=_FLAGGED_CONFIDENCE,
-                details=self._flagged_details(response),
-                status=ReputationStatus.AVAILABLE,
+            return (
+                ReputationResult(
+                    provider=_PROVIDER_NAME,
+                    flagged=True,
+                    confidence=_FLAGGED_CONFIDENCE,
+                    details=self._flagged_details(response),
+                    status=ReputationStatus.AVAILABLE,
+                ),
+                None,
             )
         if response.query_status == "no_results":
-            return ReputationResult(
-                provider=_PROVIDER_NAME,
-                flagged=False,
-                confidence=0.0,
-                details="The URL is absent from the available URLhaus results.",
-                status=ReputationStatus.AVAILABLE,
+            return (
+                ReputationResult(
+                    provider=_PROVIDER_NAME,
+                    flagged=False,
+                    confidence=0.0,
+                    details="The URL is absent from the available URLhaus results.",
+                    status=ReputationStatus.AVAILABLE,
+                ),
+                None,
             )
         if response.query_status == "invalid_url":
-            return self._unavailable(_ProviderErrorCode.INVALID_URL)
-        if response.query_status == "http_post_expected":
-            return self._unavailable(_ProviderErrorCode.PROTOCOL_FAILURE)
-        return self._unavailable(_ProviderErrorCode.UNKNOWN_QUERY_STATUS)
+            error = _ProviderErrorCode.INVALID_URL
+        elif response.query_status == "http_post_expected":
+            error = _ProviderErrorCode.PROTOCOL_FAILURE
+        else:
+            error = _ProviderErrorCode.UNKNOWN_QUERY_STATUS
+        return self._unavailable(error), error
 
     @staticmethod
     def _flagged_details(response: _URLhausResponse) -> str:
@@ -190,19 +212,7 @@ class URLhausReputationProvider:
         return f"URLhaus reports a known malware-distribution URL{suffix}."
 
     @staticmethod
-    def _unavailable(
-        code: _ProviderErrorCode,
-        *,
-        http_status: int | None = None,
-    ) -> ReputationResult:
-        if http_status is None:
-            _LOGGER.warning("URLhaus provider unavailable: code=%s", code.value)
-        else:
-            _LOGGER.warning(
-                "URLhaus provider unavailable: code=%s http_status=%d",
-                code.value,
-                http_status,
-            )
+    def _unavailable(code: _ProviderErrorCode) -> ReputationResult:
         return ReputationResult(
             provider=_PROVIDER_NAME,
             flagged=False,
@@ -210,6 +220,47 @@ class URLhausReputationProvider:
             details=f"URLhaus lookup unavailable ({code.value}).",
             status=ReputationStatus.UNAVAILABLE,
         )
+
+    @staticmethod
+    def _completed(
+        result: ReputationResult,
+        started: float,
+        *,
+        status_code: int | None,
+    ) -> ReputationResult:
+        duration = perf_counter() - started
+        observe_reputation_request(_PROVIDER_NAME, "success", duration)
+        fields: dict[str, object] = {
+            "event": "reputation_request_completed",
+            "provider": _PROVIDER_NAME,
+            "outcome": "success",
+            "duration_ms": round(duration * 1000, 3),
+        }
+        if status_code is not None:
+            fields["status_code"] = status_code
+        _LOGGER.info("Reputation request completed.", extra=fields)
+        return result
+
+    @staticmethod
+    def _failed(
+        code: _ProviderErrorCode,
+        started: float,
+        *,
+        status_code: int | None = None,
+    ) -> ReputationResult:
+        duration = perf_counter() - started
+        observe_reputation_request(_PROVIDER_NAME, "failure", duration)
+        fields: dict[str, object] = {
+            "event": "reputation_request_failed",
+            "provider": _PROVIDER_NAME,
+            "outcome": "failure",
+            "duration_ms": round(duration * 1000, 3),
+            "error_type": code.value,
+        }
+        if status_code is not None:
+            fields["status_code"] = status_code
+        _LOGGER.warning("Reputation request failed.", extra=fields)
+        return URLhausReputationProvider._unavailable(code)
 
 
 class _ResponseTooLargeError(Exception):

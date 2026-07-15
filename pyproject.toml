@@ -16,6 +16,7 @@ dependencies = [
   "fastapi>=0.115,<1",
   "httpx>=0.27,<1",
   "pydantic-settings>=2.5,<3",
+  "prometheus-client>=0.21,<1",
   "sqlalchemy[asyncio]>=2.0,<3",
   "tldextract>=5.1,<6",
   "uvicorn[standard]>=0.30,<1",
