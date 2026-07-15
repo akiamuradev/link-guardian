@@ -9,6 +9,9 @@ venv/
 env/
 __pycache__/
 *.py[cod]
+build/
+dist/
+*.egg-info/
 
 # Test, type-checker and coverage artifacts
 .pytest_cache/

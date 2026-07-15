@@ -3,12 +3,21 @@ from pathlib import Path
 import httpx
 import pytest
 from alembic import command
+from pydantic import SecretStr
 from pytest import MonkeyPatch
 
+from link_guardian import __version__
 from link_guardian.config import Settings
 from link_guardian.db import DatabaseSchemaError
 from link_guardian.main import create_app
 from link_guardian.repositories.sqlalchemy import Base
+from link_guardian.reputation.disabled import DisabledReputationProvider
+from link_guardian.reputation.mock import MockReputationProvider
+from link_guardian.reputation.urlhaus import URLhausReputationProvider
+
+
+def test_openapi_version_uses_package_version() -> None:
+    assert create_app(Settings()).version == __version__
 
 
 async def test_app_serves_health_aliases_with_same_contract(database_url: str) -> None:
@@ -53,3 +62,30 @@ async def test_startup_reports_missing_migrations(tmp_path: Path) -> None:
     with pytest.raises(DatabaseSchemaError, match="alembic upgrade head"):
         async with app.router.lifespan_context(app):
             pass
+
+
+@pytest.mark.parametrize(
+    ("settings", "provider_type"),
+    [
+        (Settings(reputation_provider="mock"), MockReputationProvider),
+        (Settings(reputation_provider="disabled"), DisabledReputationProvider),
+        (
+            Settings(
+                reputation_provider="urlhaus",
+                urlhaus_auth_key=SecretStr("unit-test-key"),
+            ),
+            URLhausReputationProvider,
+        ),
+    ],
+)
+async def test_composition_root_selects_configured_provider_without_lookup(
+    database_url: str,
+    settings: Settings,
+    provider_type: type[object],
+) -> None:
+    app = create_app(settings.model_copy(update={"database_url": database_url}))
+
+    async with app.router.lifespan_context(app):
+        providers = app.state.analysis_service._reputation  # noqa: SLF001
+        assert len(providers) == 1
+        assert isinstance(providers[0], provider_type)

@@ -1,9 +1,14 @@
 """Application configuration loaded from environment variables."""
 
+import json
 from functools import lru_cache
+from typing import Annotated, Literal
 
-from pydantic import AliasChoices, Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+from link_guardian import __version__
+from link_guardian.observability.logging import LogFormat, LogLevel
 
 
 def _default_scoring_weights() -> dict[str, int]:
@@ -49,11 +54,16 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "Link Guardian"
+    log_level: LogLevel = "INFO"
+    log_format: LogFormat = "json"
     database_url: str = Field(
         default="sqlite+aiosqlite:///./link_guardian.db",
         validation_alias=AliasChoices("DATABASE_URL", "LINK_GUARDIAN_DATABASE_URL"),
     )
-    reputation_provider: str = "mock"
+    reputation_provider: Literal["mock", "urlhaus", "disabled"] = "mock"
+    urlhaus_auth_key: SecretStr | None = None
+    urlhaus_api_url: str = "https://urlhaus-api.abuse.ch/v1/url/"
+    urlhaus_timeout_seconds: float = Field(default=3.0, gt=0, le=10)
     request_timeout_seconds: float = Field(default=3.0, gt=0, le=10)
     dns_lifetime_seconds: float = Field(default=2.0, gt=0, le=10)
     max_redirects: int = Field(default=5, ge=0, le=10)
@@ -83,8 +93,44 @@ class Settings(BaseSettings):
     scoring_suspicious_threshold: int = Field(default=35, ge=0, le=100)
     scoring_high_risk_threshold: int = Field(default=70, ge=0, le=100)
     scoring_confirmed_malicious_score: int = Field(default=100, ge=0, le=100)
-    scoring_trusted_reputation_providers: tuple[str, ...] = ("mock",)
-    user_agent: str = "link-guardian/0.1"
+    scoring_trusted_reputation_providers: Annotated[tuple[str, ...], NoDecode] = ("mock",)
+    user_agent: str = f"link-guardian/{__version__}"
+
+    @field_validator("scoring_trusted_reputation_providers", mode="before")
+    @classmethod
+    def _parse_trusted_reputation_providers(cls, value: object) -> object:
+        """Accept one provider, CSV, or the legacy JSON list syntax."""
+
+        if not isinstance(value, str):
+            return value
+        stripped = value.strip()
+        if stripped.startswith("["):
+            return json.loads(stripped)
+        return tuple(item.strip() for item in stripped.split(",") if item.strip())
+
+    @field_validator("urlhaus_auth_key", mode="before")
+    @classmethod
+    def _empty_urlhaus_key_is_missing(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("urlhaus_api_url")
+    @classmethod
+    def _require_official_urlhaus_endpoint(cls, value: str) -> str:
+        official_endpoint = "https://urlhaus-api.abuse.ch/v1/url/"
+        if value != official_endpoint:
+            raise ValueError("URLhaus API URL must be the official URL lookup endpoint.")
+        return value
+
+    @model_validator(mode="after")
+    def _require_urlhaus_key(self) -> "Settings":
+        if self.reputation_provider == "urlhaus" and self.urlhaus_auth_key is None:
+            raise ValueError(
+                "URLhaus mode requires LINK_GUARDIAN_URLHAUS_AUTH_KEY; "
+                "set it in .env or select mock/disabled mode."
+            )
+        return self
 
 
 @lru_cache

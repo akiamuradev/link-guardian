@@ -4,17 +4,19 @@ build-backend = "hatchling.build"
 
 [project]
 name = "link-guardian"
-version = "0.1.0"
+version = "1.0.0"
 description = "Explainable URL risk analyzer"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
   "alembic>=1.13,<2",
   "aiosqlite>=0.20,<1",
+  "asyncpg>=0.29,<1",
   "dnspython>=2.6,<3",
   "fastapi>=0.115,<1",
   "httpx>=0.27,<1",
   "pydantic-settings>=2.5,<3",
+  "prometheus-client>=0.21,<1",
   "sqlalchemy[asyncio]>=2.0,<3",
   "tldextract>=5.1,<6",
   "uvicorn[standard]>=0.30,<1",
@@ -35,6 +37,9 @@ packages = ["src/link_guardian"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = [
+  "postgres: integration tests requiring LINK_GUARDIAN_TEST_POSTGRES_DATABASE_URL",
+]
 
 [tool.ruff]
 target-version = "py312"

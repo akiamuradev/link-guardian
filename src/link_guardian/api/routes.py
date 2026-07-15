@@ -2,10 +2,12 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from prometheus_client import CONTENT_TYPE_LATEST
 
 from link_guardian.api.dependencies import get_analysis_repository, get_analysis_service
 from link_guardian.domain.models import AnalysisResult, AnalyzeRequest
+from link_guardian.observability.metrics import render_metrics
 from link_guardian.repositories.base import AnalysisRepository
 from link_guardian.services.analysis import AnalysisService
 from link_guardian.url_normalization import URLNormalizationError
@@ -63,3 +65,10 @@ async def health() -> dict[str, str]:
     """Return the shared health contract for current and legacy paths."""
 
     return {"status": "ok"}
+
+
+@health_router.get("/metrics", tags=["operations"], response_class=Response)
+async def metrics() -> Response:
+    """Expose process-local Link Guardian metrics without external calls."""
+
+    return Response(render_metrics(), headers={"Content-Type": CONTENT_TYPE_LATEST})

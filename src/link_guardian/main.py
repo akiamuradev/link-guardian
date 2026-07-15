@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from link_guardian import __version__
 from link_guardian.analyzers.url_features import LexicalURLAnalyzer
 from link_guardian.api.routes import health_router, router
 from link_guardian.config import Settings, get_settings
@@ -15,8 +16,10 @@ from link_guardian.db import create_engine, create_session_factory, validate_dat
 from link_guardian.network.client import SafeURLClient
 from link_guardian.network.dns_guard import DNSGuard, DNSPythonResolver
 from link_guardian.network.transport import PinnedAddressTransport
+from link_guardian.observability.logging import configure_logging
+from link_guardian.observability.middleware import observe_http_request_middleware
 from link_guardian.repositories.sqlalchemy import SQLAlchemyAnalysisRepository
-from link_guardian.reputation.mock import MockReputationProvider
+from link_guardian.reputation.factory import reputation_provider_lifespan
 from link_guardian.scoring import ScoringEngine, ScoringPolicy
 from link_guardian.services.analysis import AnalysisService
 from link_guardian.url_normalization import URLNormalizer
@@ -28,12 +31,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     """Build an application with explicit dependency composition."""
 
     active_settings = settings or get_settings()
+    configure_logging(active_settings.log_level, active_settings.log_format)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-        if active_settings.reputation_provider != "mock":
-            raise RuntimeError("Для MVP поддерживается только reputation provider 'mock'.")
-
         engine = create_engine(active_settings.database_url)
         try:
             await validate_database_schema(engine)
@@ -48,28 +49,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 max_redirects=active_settings.max_redirects,
                 normalizer=normalizer,
             )
-            application.state.analysis_repository = repository
-            application.state.analysis_service = AnalysisService(
-                normalizer,
-                LexicalURLAnalyzer.from_settings(active_settings),
-                [MockReputationProvider()],
-                network_client,
-                ScoringEngine(ScoringPolicy.from_settings(active_settings)),
-                repository,
-            )
-            yield
+            async with reputation_provider_lifespan(active_settings) as reputation_provider:
+                application.state.analysis_repository = repository
+                application.state.analysis_service = AnalysisService(
+                    normalizer,
+                    LexicalURLAnalyzer.from_settings(active_settings),
+                    [reputation_provider],
+                    network_client,
+                    ScoringEngine(ScoringPolicy.from_settings(active_settings)),
+                    repository,
+                    reputation_provider=active_settings.reputation_provider,
+                )
+                yield
         finally:
             await engine.dispose()
 
     application = FastAPI(
         title=active_settings.app_name,
         description="Объяснимая оценка риска URL без гарантий безопасности.",
-        version="0.1.0",
+        version=__version__,
         lifespan=lifespan,
     )
     application.include_router(router)
     application.include_router(health_router)
     application.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
+    application.middleware("http")(observe_http_request_middleware)
 
     @application.middleware("http")
     async def security_headers(request: Request, call_next: object) -> Response:

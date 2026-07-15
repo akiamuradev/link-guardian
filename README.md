@@ -1,264 +1,216 @@
 # Link Guardian
 
-<p align="center">
-  Локальный объяснимый анализатор риска HTTP(S) URL.<br>
-  Local explainable HTTP(S) URL risk analyzer.
-</p>
+[![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-<p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-yellow.svg" alt="MIT License"></a>
-  <img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white" alt="Python 3.12+">
-  <img src="https://img.shields.io/badge/FastAPI-Pydantic-009688?logo=fastapi&logoColor=white" alt="FastAPI and Pydantic">
-  <img src="https://img.shields.io/badge/tests-pytest-0A9EDC?logo=pytest&logoColor=white" alt="pytest">
-  <img src="https://img.shields.io/badge/types-mypy-2A6DB2" alt="mypy strict">
-</p>
+Link Guardian is a local HTTP(S) URL risk analyzer that produces an explainable risk score
+and verdict. It combines deterministic local signals, SSRF-aware network inspection, and an
+optional URLhaus reputation lookup in a security-focused FastAPI backend.
 
-Link Guardian — локальный анализатор URL, который объединяет детерминированный
-лексический анализ, безопасную сетевую проверку, SSRF-защиту, историю анализов и
-конфигурируемую оценку риска.
+> Link Guardian provides risk indicators and does not guarantee that a URL is safe or
+> malicious. A `low_risk` verdict means that the performed checks found no strong signal;
+> it is not proof of safety.
 
-> Link Guardian не является антивирусом и не гарантирует безопасность ссылки.
-> Вердикт `low_risk` означает только, что выполненные проверки не обнаружили сильных
-> сигналов риска. Это не доказательство безопасности URL.
+## Features
 
-## TL;DR
+- Canonical URL normalization with IDNA, IPv4, IPv6, query preservation, and stable hashing.
+- Deterministic lexical risk analysis with explainable findings.
+- SSRF-aware HTTP inspection with DNS validation and a pinned TCP destination.
+- Host header, TLS SNI, and certificate hostname verification preservation.
+- Manual redirect-chain validation and bounded HEAD/streaming GET behavior.
+- Configurable scoring that returns `risk_score`, `verdict`, and ordered `reasons`.
+- `mock`, `disabled`, and optional URLhaus reputation modes.
+- Analysis history through an async SQLAlchemy repository.
+- SQLite and PostgreSQL support with Alembic-managed schemas.
+- REST API, OpenAPI documentation, and a small local web interface.
+- Docker Compose startup with PostgreSQL and a non-root application container.
+- JSON or console logging, `X-Request-ID`, and Prometheus metrics.
+- Automated tests, Ruff, strict mypy, and GitHub Actions configuration.
 
-- Принимает только HTTP(S) URL и приводит их к единому `NormalizedUrl`.
-- Возвращает `risk_score`, `verdict` и объяснимые `reasons` для каждого анализа.
-- Проверяет DNS и сетевой target до каждого запроса и каждого redirect.
-- Закрепляет TCP-соединение за заранее проверенным IP, сохраняя исходные Host и TLS SNI.
-- Не выполняет JavaScript, не запускает файлы и не скачивает тело ответа.
-- Работает без API-ключей: в проект включён только детерминированный mock reputation provider.
-- Сохраняет результаты в SQLite через SQLAlchemy и Alembic.
-
-## О проекте
-
-Пользователь вводит HTTP или HTTPS URL через локальную web-страницу либо REST API.
-Строка проходит единую нормализацию с проверкой схемы, hostname, credentials, порта,
-длины и управляющих символов. Unicode hostname преобразуется через IDNA; query сохраняет
-исходный порядок и повторяющиеся параметры, а fragment исключается из сетевого URL.
-
-После нормализации система:
-
-1. извлекает детерминированные и объяснимые лексические признаки;
-2. выполняет безопасную сетевую проверку заголовков;
-3. отдельно валидирует каждый redirect target;
-4. получает тестовый `ReputationResult` от mock provider;
-5. передаёт сигналы отдельному `ScoringEngine`;
-6. формирует score, verdict и отсортированные reasons;
-7. сохраняет результат и redirect chain в SQLite.
-
-Настоящий внешний reputation provider в текущей версии не подключён. Mock provider
-нужен для локальной разработки, архитектурных тестов и демонстрации `ReputationProvider`
-Protocol без секретов и сторонних API.
-
-## Что демонстрирует проект
-
-- Python 3.12+, FastAPI и Pydantic v2.
-- Конфигурацию через `pydantic-settings` и `.env`.
-- SQLAlchemy 2, асинхронные сессии, SQLite и repository pattern.
-- Alembic как единственный механизм изменения рабочей схемы БД.
-- Асинхронный HTTP-клиент на HTTPX/httpcore.
-- Единый `NormalizedUrl` flow с SHA-256 канонического URL.
-- Нормализацию IDNA и поддержку IPv4/IPv6.
-- Детерминированный lexical analysis и единый `Finding` contract.
-- Конфигурируемый `ScoringEngine` с весами, caps и порогами verdict.
-- `ReputationProvider` Protocol и локальный mock provider.
-- SSRF-защиту и блокировку private, loopback, link-local, multicast, reserved и
-  unspecified адресов, включая IPv4-mapped IPv6.
-- DNS pinning и защиту от DNS rebinding/TOCTOU.
-- TCP connection к проверенному IP при сохранении исходных Host и TLS SNI.
-- Обязательную TLS certificate verification без `verify=False`.
-- Повторную нормализацию, DNS-проверку и IP-классификацию каждого redirect.
-- Жёсткие тайм-ауты и типизированные DNS, TLS, connect и redirect errors.
-- REST API, Swagger/OpenAPI и локальный интерфейс на HTML/CSS/vanilla JavaScript.
-- Изолированные тестовые SQLite-базы с реальными Alembic migrations.
-- Pytest, Ruff и строгую проверку типов mypy.
-
-## Как работает анализ
+## Architecture
 
 ```text
-Raw URL
-  → URLNormalizer
-  → NormalizedUrl
-      ├─ LexicalURLAnalyzer → Finding[]
-      ├─ SafeURLClient
-      │    ├─ DNS resolution
-      │    ├─ SSRF validation
-      │    ├─ pinned TCP destination
-      │    ├─ Host + TLS SNI preservation
-      │    └─ redirect revalidation
-      └─ ReputationProvider[] → ReputationResult[]
-  → ScoringEngine
-  → AnalysisResult
-  → SQLite repository
-  → API / Web UI
+Request
+  -> URL normalization
+  -> lexical analysis
+  -> network inspection
+  -> reputation check
+  -> scoring
+  -> persistence
+  -> API response
 ```
 
-### Сетевая модель
+The project keeps responsibilities separated:
 
-Для каждого сетевого действия Link Guardian:
+- `api` defines FastAPI routes and dependencies;
+- `services` orchestrates the analysis workflow;
+- `analyzers` emits deterministic lexical findings without network access;
+- `network` resolves and validates targets, pins connections, and processes redirects;
+- `reputation` exposes a provider Protocol and the mock, disabled, and URLhaus adapters;
+- `repositories` and `db` provide async persistence and schema validation;
+- `config` validates environment-based settings with Pydantic Settings;
+- `observability` owns request context, structured logs, and metrics.
 
-1. проверяет схему и разрешённый порт;
-2. разрешает A/AAAA записи;
-3. отклоняет весь DNS-ответ, если хотя бы один адрес запрещён политикой;
-4. выбирает проверенный IP детерминированно;
-5. подключается именно к выбранному IP, а не повторно к hostname;
-6. передаёт исходный hostname в Host и TLS SNI;
-7. проверяет TLS-сертификат относительно исходного hostname;
-8. читает только status и необходимые response headers;
-9. повторяет полный цикл для нового redirect target.
+## Technology stack
 
-Системные proxy, cookies, Authorization и пользовательские credentials не пересылаются.
-Для HEAD `405` или `501` используется streaming GET fallback без чтения response body.
+- Python 3.12+
+- FastAPI and Pydantic v2
+- Pydantic Settings
+- SQLAlchemy 2 AsyncIO
+- Alembic
+- SQLite with aiosqlite
+- PostgreSQL with asyncpg
+- HTTPX, httpcore, dnspython, and tldextract
+- URLhaus Community API integration
+- prometheus-client
+- Docker and Docker Compose
+- pytest, pytest-asyncio, and respx
+- Ruff and mypy strict
+- GitHub Actions
 
-## Лексические признаки
+## Quick start with Docker
 
-Текущий анализатор формирует объяснимые findings, среди которых:
-
-- IP literal и Punycode hostname;
-- смешение кириллицы и латиницы;
-- длинный URL и глубокая структура subdomain;
-- большое число query parameters;
-- вложенный URL в query parameter;
-- нестандартный порт и символ `@` вне authority;
-- известный URL shortener из локальной конфигурации;
-- настроенные чувствительные keywords;
-- осторожная эвристика brand lookalike;
-- HTTP, HTTPS и encoded delimiters как compatibility signals.
-
-Совпадение отдельного слова или эвристического признака само по себе не означает, что
-ссылка вредоносна. Каждый finding содержит код, severity, сообщение, weight key и evidence.
-
-## Оценка риска
-
-`ScoringEngine` не находится внутри анализаторов и получает уже собранные findings,
-reputation results и сведения о полноте анализа. Score всегда ограничен диапазоном `0..100`.
-
-| Состояние | Значение по умолчанию |
-|---|---:|
-| `low_risk` | 0–14 |
-| `caution` | 15–34 |
-| `suspicious` | 35–69 |
-| `high_risk` | 70–100 |
-| `known_malicious` | подтверждённый trusted provider |
-| `inconclusive` | обязательная часть анализа не завершена |
-
-Веса finding codes, caps, пороги и список trusted providers задаются через `Settings`.
-Повторяющиеся findings имеют ограниченный вклад. Недоступный provider или сетевой timeout
-не добавляет malicious score сам по себе.
-
-## Архитектура
-
-| Компонент | Путь | Назначение |
-|---|---|---|
-| Application factory | `src/link_guardian/main.py` | Composition root, lifespan и FastAPI |
-| URL normalization | `src/link_guardian/url_normalization.py` | `NormalizedUrl`, IDNA и стабильный hash |
-| Lexical analyzer | `src/link_guardian/analyzers/url_features.py` | Детерминированные `Finding` без сети |
-| Safe HTTP client | `src/link_guardian/network/` | DNS guard, pinned transport и redirects |
-| Scoring | `src/link_guardian/scoring.py` | Веса, caps, verdict и compatibility reasons |
-| Analysis service | `src/link_guardian/services/analysis.py` | Оркестрация полного анализа |
-| Reputation | `src/link_guardian/reputation/` | Protocol и mock implementation |
-| Repository | `src/link_guardian/repositories/` | Сохранение и чтение истории |
-| API | `src/link_guardian/api/` | Анализ URL, история и health endpoints |
-| Web UI | `src/link_guardian/static/` | Локальная форма анализа и вывод результата |
-| Migrations | `migrations/` | Версионирование схемы Alembic |
-
-## Технологии
-
-| Область | Стек |
-|---|---|
-| Backend | Python 3.12+, FastAPI, Pydantic v2, pydantic-settings |
-| Network | HTTPX AsyncClient, httpcore, dnspython |
-| URL analysis | tldextract, IDNA processing, `ipaddress` |
-| Data | SQLite, SQLAlchemy 2, aiosqlite, Alembic |
-| Frontend | HTML, CSS, vanilla JavaScript |
-| Quality | pytest, pytest-asyncio, respx, Ruff, mypy strict |
-
-## Быстрый запуск
-
-Понадобятся Git и Python 3.12 или новее. API-ключи для текущего mock provider не нужны.
-
-### 1. Клонируйте проект и создайте окружение
+Requirements: Git, Docker Engine or Docker Desktop, and Docker Compose v2.
 
 ```bash
-git clone https://github.com/akiamuradev/link-guardian.git
+git clone git@github.com:akiamuradev/link-guardian.git
 cd link-guardian
-python -m venv .venv
-```
-
-Активация в PowerShell:
-
-```powershell
-.venv\Scripts\Activate.ps1
-```
-
-Активация в bash:
-
-```bash
-source .venv/bin/activate
-```
-
-Установите проект вместе с dev-зависимостями и создайте локальную конфигурацию:
-
-```bash
-python -m pip install -e ".[dev]"
 cp .env.example .env
 ```
 
-PowerShell-вариант копирования:
+On Windows PowerShell, copy the configuration with:
 
 ```powershell
 Copy-Item .env.example .env
 ```
 
-### 2. Примените миграции
+Before startup, replace the placeholder PostgreSQL password in `.env` and enable the
+internal Compose database URL. The database URL must use `db` as its hostname and the same
+password as `POSTGRES_PASSWORD`:
+
+```dotenv
+POSTGRES_PASSWORD=replace-with-a-local-password
+DATABASE_URL=postgresql+asyncpg://link_guardian:replace-with-a-local-password@db:5432/link_guardian
+```
+
+Keep the default reputation mode set to `mock` unless you intentionally configure URLhaus.
+Then build and start the services:
 
 ```bash
+docker compose up -d --build
+docker compose ps
+```
+
+The Compose stack contains:
+
+- `app`: the non-root FastAPI container exposed on host port `8000`;
+- `db`: PostgreSQL 17 with `pg_isready` and the `postgres_data` named volume.
+
+The PostgreSQL port is not published to the host. The app waits for a healthy database,
+runs `alembic upgrade head`, and then starts Uvicorn.
+
+Available endpoints:
+
+- application: <http://127.0.0.1:8000/>
+- Swagger UI: <http://127.0.0.1:8000/docs>
+- health: <http://127.0.0.1:8000/health>
+- metrics: <http://127.0.0.1:8000/metrics>
+
+Logs and shutdown:
+
+```bash
+docker compose logs -f app
+docker compose down
+```
+
+`docker compose down` preserves the PostgreSQL volume. The following command deletes the
+volume and all saved analysis history:
+
+```bash
+docker compose down -v
+```
+
+## Local development
+
+### Linux with Fish
+
+```fish
+python -m venv .venv
+source .venv/bin/activate.fish
+python -m pip install -e ".[dev]"
+cp .env.example .env
 alembic upgrade head
-```
-
-Alembic и приложение получают один `DATABASE_URL` из environment или `.env`:
-
-```env
-DATABASE_URL=sqlite+aiosqlite:///./link_guardian.db
-```
-
-HTTP-приложение не создаёт таблицы и не запускает миграции автоматически. При startup
-оно только сравнивает revision базы с единственным repository head и выдаёт понятную
-ошибку с командой `alembic upgrade head`, если схема не готова.
-
-Проверка revisions:
-
-```bash
-alembic current
-alembic heads
-```
-
-### 3. Запустите приложение
-
-```bash
 uvicorn link_guardian.main:app --reload
 ```
 
-После запуска доступны:
+The default `.env.example` uses SQLite and the offline mock provider, so no API key is
+required for local development.
 
-- web-интерфейс: `http://127.0.0.1:8000/`;
-- Swagger UI: `http://127.0.0.1:8000/docs`;
-- OpenAPI schema: `http://127.0.0.1:8000/openapi.json`;
-- health check: `http://127.0.0.1:8000/health`.
+### Windows PowerShell
 
-## REST API
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e ".[dev]"
+Copy-Item .env.example .env
+alembic upgrade head
+uvicorn link_guardian.main:app --reload
+```
 
-| Метод | Endpoint | Назначение |
+The HTTP application does not create tables or run migrations during normal startup. It
+performs a read-only Alembic revision check and reports `alembic upgrade head` when the
+schema is missing or outdated.
+
+## Configuration
+
+Settings are read from environment variables and the ignored local `.env` file.
+
+| Variable | Purpose | Safe default/example | Required |
+|---|---|---|---|
+| `DATABASE_URL` | Async SQLAlchemy database URL used by both the app and Alembic | `sqlite+aiosqlite:///./link_guardian.db` | No |
+| `LINK_GUARDIAN_REPUTATION_PROVIDER` | Selects `mock`, `urlhaus`, or `disabled` | `mock` | No |
+| `LINK_GUARDIAN_URLHAUS_AUTH_KEY` | URLhaus `Auth-Key`; stored as `SecretStr` | empty | Only in `urlhaus` mode |
+| `LINK_GUARDIAN_URLHAUS_API_URL` | Fixed official URLhaus lookup endpoint | `https://urlhaus-api.abuse.ch/v1/url/` | No |
+| `LINK_GUARDIAN_URLHAUS_TIMEOUT_SECONDS` | Bounded URLhaus request timeout | `3.0` | No |
+| `LINK_GUARDIAN_SCORING_TRUSTED_REPUTATION_PROVIDERS` | Providers allowed to produce a confirmed-threat verdict | `mock` | No |
+| `LINK_GUARDIAN_LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` | `INFO` | No |
+| `LINK_GUARDIAN_LOG_FORMAT` | `json` or `console` | `json` | No |
+| `POSTGRES_DB` | Compose PostgreSQL database name | `link_guardian` | For Compose |
+| `POSTGRES_USER` | Compose PostgreSQL user | `link_guardian` | For Compose |
+| `POSTGRES_PASSWORD` | Compose PostgreSQL password | placeholder only | For Compose |
+
+Reputation modes:
+
+- `mock` is deterministic, offline, and suitable for development and tests;
+- `disabled` returns a neutral disabled result and performs no reputation lookup;
+- `urlhaus` sends the normalized URL to the official URLhaus endpoint and requires a
+  user-provided Auth-Key.
+
+URLhaus is not trusted by the default scoring policy. To allow an available, flagged
+URLhaus result to produce `known_malicious`, configure it explicitly:
+
+```dotenv
+LINK_GUARDIAN_SCORING_TRUSTED_REPUTATION_PROVIDERS=urlhaus
+```
+
+A URLhaus `no_results` response means only that the URL was absent from the available
+URLhaus data. It does not prove that the URL is safe. In `urlhaus` mode, the normalized URL,
+including its query values, is sent to an external service; do not submit confidential
+internal URLs without assessing the privacy impact.
+
+## API
+
+| Method | Endpoint | Purpose |
 |---|---|---|
-| `GET` | `/health` | Текущий health contract |
-| `GET` | `/api/v1/health` | Обратная совместимость health endpoint |
-| `POST` | `/api/v1/analyses` | Выполнить анализ HTTP(S) URL |
-| `GET` | `/api/v1/analyses` | Получить последние результаты |
-| `GET` | `/api/v1/analyses/{analysis_id}` | Получить анализ по идентификатору |
+| `GET` | `/` | Local web interface |
+| `GET` | `/health` | Process health contract |
+| `GET` | `/api/v1/health` | Backward-compatible health alias |
+| `GET` | `/metrics` | Prometheus exposition endpoint |
+| `POST` | `/api/v1/analyses` | Analyze one HTTP(S) URL |
+| `GET` | `/api/v1/analyses` | List recent analyses; `limit` is bounded to `1..100` |
+| `GET` | `/api/v1/analyses/{analysis_id}` | Read one saved analysis |
 
-Пример локального запроса:
+Analyze a public example URL:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/v1/analyses \
@@ -266,84 +218,138 @@ curl -X POST http://127.0.0.1:8000/api/v1/analyses \
   -d '{"url":"https://example.com/"}'
 ```
 
-Ответ содержит нормализованный URL, итоговый `risk_score`, `verdict`, объяснимые
-`reasons`, redirect chain, время проверки и предупреждение об ограничениях оценки.
+Abbreviated response shape:
 
-## Структура репозитория
-
-```text
-.
-├── migrations/                  # Alembic environment и revisions
-├── src/link_guardian/
-│   ├── analyzers/               # lexical analysis
-│   ├── api/                     # FastAPI routes и dependencies
-│   ├── domain/                  # Finding, Reason, AnalysisResult
-│   ├── network/                 # DNS guard и pinned HTTP transport
-│   ├── repositories/            # repository contracts и SQLAlchemy
-│   ├── reputation/              # provider Protocol и mock provider
-│   ├── services/                # orchestration layer
-│   ├── static/                  # локальный web-интерфейс
-│   ├── scoring.py               # конфигурируемый ScoringEngine
-│   └── url_normalization.py     # единый NormalizedUrl flow
-├── tests/                       # unit и integration tests без внешней сети
-├── .env.example
-├── alembic.ini
-└── pyproject.toml
+```json
+{
+  "id": 1,
+  "submitted_url": "https://example.com/",
+  "final_url": "https://example.com/",
+  "risk_score": 0,
+  "verdict": "low_risk",
+  "reasons": [
+    {
+      "code": "reputation_clear",
+      "message": "Reputation provider mock reported no threat.",
+      "score_delta": 0
+    }
+  ]
+}
 ```
 
-## Проверки качества
+The public response exposes normalized URLs, verdict, score, reasons, redirect metadata,
+timestamp, and a disclaimer. Internal lexical `Finding` objects and provider status are
+converted into explainable `reasons`; they are not separate top-level response fields.
+See `/docs` for the complete current schema.
 
-Все сетевые тесты используют mocks или изолированные локальные компоненты и не требуют
-доступа к внешнему интернету.
+## Risk model
+
+The scoring engine combines configured contributions from lexical findings, network
+inspection, redirects, and reputation results. Contributions are capped and the final score
+is bounded to `0..100`, then mapped to `low_risk`, `caution`, `suspicious`, or `high_risk`.
+
+An available and flagged result from an explicitly trusted provider can produce
+`known_malicious`. Network or provider failures do not add malicious evidence; incomplete
+required checks produce an `inconclusive` result. URLhaus errors are normalized into an
+unavailable result so the optional integration fails open rather than taking down the API.
+
+The score is an explainable estimate based on the checks performed at that moment, not a
+final proof about the URL.
+
+## Security
+
+- Only HTTP and HTTPS URLs are accepted; credentials and malformed ports are rejected.
+- URL length, redirect count, request timeouts, and allowed ports are bounded.
+- Every target is resolved before access and all returned IPv4/IPv6 addresses are checked.
+- Private, loopback, link-local, multicast, reserved, unspecified, and unsafe
+  IPv4-mapped IPv6 destinations are blocked.
+- The TCP destination is pinned to a validated address to reduce DNS rebinding/TOCTOU risk.
+- HTTPS keeps the original hostname for Host, TLS SNI, and certificate verification.
+- Every redirect target is normalized, resolved, classified, and pinned independently.
+- System proxies, user credentials, cookies, and Authorization headers are not forwarded.
+- Target page bodies are not consumed; a streaming GET is used only when HEAD is unsupported.
+- Files and malware payloads are neither downloaded nor executed; JavaScript is not run.
+- Secrets are accepted only through environment configuration and are excluded from logs.
+- Application logs omit the full analyzed URL, query string, credentials, and response body.
+- The Docker application runs as non-root UID/GID `10001`.
+
+These controls reduce SSRF exposure but do not claim to eliminate every SSRF or network
+attack technique.
+
+## Observability
+
+Application-owned events support JSON and console formats. Request middleware accepts or
+generates `X-Request-ID`, stores it in a `ContextVar`, returns it to the caller, and prevents
+request context from leaking across concurrent tasks.
+
+`GET /metrics` exposes six process-local metric families:
+
+- `link_guardian_http_requests_total`
+- `link_guardian_http_request_duration_seconds`
+- `link_guardian_analyses_total`
+- `link_guardian_analysis_duration_seconds`
+- `link_guardian_reputation_requests_total`
+- `link_guardian_reputation_request_duration_seconds`
+
+Metric labels use route templates and bounded values. They do not contain raw URL paths,
+hostnames, request IDs, analysis IDs, or exception messages. Restrict `/metrics` with an
+internal network or reverse proxy in production deployments.
+
+## Tests and quality
 
 ```bash
 pytest
 ruff check .
 ruff format --check src tests
 mypy --strict src
-alembic current
-alembic heads
 ```
 
-Тестовый набор покрывает нормализацию, IDNA, lexical findings, scoring boundaries,
-SQLite repository, Alembic revisions, DNS policy, redirect errors, DNS rebinding,
-фактический pinned TCP destination, Host, TLS SNI и certificate verification.
+PostgreSQL integration tests are opt-in and require a URL for a dedicated test database:
 
-## Границы безопасности
+```bash
+pytest -m postgres
+```
 
-- Анализируются только HTTP(S) URL.
-- JavaScript не выполняется; браузер и Playwright не используются.
-- Файлы не скачиваются и не запускаются.
-- Response body не читается.
-- Проверка TLS-сертификата не отключается.
-- Разрешены только порты `80`, `8080`, `443` и `8443` согласно схеме.
-- Репозиторий не содержит реальных вредоносных URL.
-- Mock reputation result не является данными внешнего threat-intelligence сервиса.
+Set `LINK_GUARDIAN_TEST_POSTGRES_DATABASE_URL` in the shell that runs this command. Never
+point it at the Compose development database or another database containing user data.
 
-## Ограничения текущей версии
+The regular suite uses isolated SQLite databases and mocked network transports. It does not
+call the real URLhaus API.
 
-- Подключён только локальный mock reputation provider; внешнего threat intelligence нет.
-- Лексические признаки являются эвристиками и могут давать ложные срабатывания или не
-  обнаруживать риск.
-- Сетевая проверка анализирует заголовки и redirect metadata, а не содержимое страницы.
-- При нескольких разрешённых публичных IP используется первый адрес после
-  детерминированной сортировки; fallback на следующий IP не выполняется.
-- Проект предназначен для локального запуска и не содержит Docker или CI-конфигурации.
-- `low_risk` нельзя интерпретировать как разрешение доверять ссылке или открывать её.
+## CI
 
-## Лицензия
+`.github/workflows/ci.yml` defines four jobs on GitHub-hosted Linux runners:
 
-Проект распространяется по лицензии [MIT](LICENSE).
+- `Quality`: Ruff lint, format check, and strict mypy;
+- `SQLite tests`: the regular mock-provider test suite;
+- `PostgreSQL integration`: PostgreSQL 17, Alembic, and `pytest -m postgres`;
+- `Docker smoke test`: image build, non-root user check, Compose startup, health, OpenAPI,
+  and Alembic checks.
 
----
+The workflow runs for pushes and pull requests targeting `main`, plus manual dispatch. It
+uses `contents: read`, does not publish images, and does not require a real URLhaus key.
 
-## English summary
+## Project status
 
-Link Guardian is a local, explainable HTTP(S) URL risk analyzer built with Python,
-FastAPI, SQLAlchemy and HTTPX. It combines canonical URL normalization, deterministic
-lexical findings, an SSRF-hardened IP-pinned HTTP client, a configurable scoring engine,
-a mock reputation provider and SQLite analysis history.
+**Stable portfolio release — v1.0.0.**
 
-It is not antivirus software and does not guarantee that a URL is safe. A `low_risk`
-verdict only means that the checks performed by this version did not identify strong
-risk signals.
+The primary functional scope is complete. Further work is limited to fixes, documentation,
+and small improvements within the current architecture; the project is not intended to
+become a universal security platform.
+
+## Limitations
+
+- Lexical rules and scoring heuristics can produce false positives and false negatives.
+- URLhaus covers known records in its dataset, not every malicious or phishing URL.
+- URLhaus `no_results` is not evidence that a URL is safe.
+- Page content, rendered state, and JavaScript behavior are not analyzed.
+- Files, payloads, and malware samples are not downloaded or inspected.
+- A URL, its DNS records, redirects, or served content can change after analysis.
+- External DNS, target servers, and URLhaus can be unavailable or rate-limited.
+- The first deterministically selected valid IP is used; connection fallback is not attempted.
+- Metrics are process-local and are not aggregated across multiple worker processes.
+- Compose is a local deployment baseline, not a production orchestration platform or SLA.
+
+## License
+
+Link Guardian is available under the [MIT License](LICENSE).

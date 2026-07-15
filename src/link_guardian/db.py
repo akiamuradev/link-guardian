@@ -1,5 +1,6 @@
 """SQLAlchemy engine and session factory setup."""
 
+import os
 from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
@@ -8,6 +9,7 @@ from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import Connection, inspect
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -17,6 +19,7 @@ from sqlalchemy.ext.asyncio import (
 
 _REQUIRED_TABLES = frozenset({"analyses", "alembic_version"})
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_ALEMBIC_CONFIG_ENV = "ALEMBIC_CONFIG"
 
 
 class DatabaseSchemaError(RuntimeError):
@@ -34,8 +37,23 @@ class RepositoryRevisionState:
 def load_repository_revision_state() -> RepositoryRevisionState:
     """Load migration heads without executing Alembic environment or migrations."""
 
-    alembic_config = Config(str(_PROJECT_ROOT / "alembic.ini"))
-    alembic_config.set_main_option("script_location", str(_PROJECT_ROOT / "migrations"))
+    configured_path = os.environ.get(_ALEMBIC_CONFIG_ENV)
+    config_path = Path(configured_path) if configured_path else _PROJECT_ROOT / "alembic.ini"
+    if not config_path.is_absolute():
+        config_path = Path.cwd() / config_path
+    config_path = config_path.resolve()
+
+    alembic_config = Config(str(config_path))
+    script_location = alembic_config.get_main_option("script_location")
+    if not script_location:
+        raise DatabaseSchemaError(
+            f"Alembic configuration {config_path} does not define script_location. "
+            "Run `alembic upgrade head` after correcting the migration configuration."
+        )
+    script_path = Path(script_location)
+    if not script_path.is_absolute():
+        script_path = config_path.parent / script_path
+    alembic_config.set_main_option("script_location", str(script_path.resolve()))
     scripts = ScriptDirectory.from_config(alembic_config)
     return RepositoryRevisionState(
         heads=frozenset(scripts.get_heads()),
@@ -116,8 +134,10 @@ async def validate_database_schema(
 
 
 def create_engine(database_url: str) -> AsyncEngine:
-    """Create an async SQLAlchemy engine for the configured database."""
+    """Create one async engine with conservative dialect-specific options."""
 
+    if make_url(database_url).get_backend_name() == "postgresql":
+        return create_async_engine(database_url, pool_pre_ping=True)
     return create_async_engine(database_url)
 
 

@@ -1,13 +1,21 @@
+import shutil
+from pathlib import Path
+
 import pytest
+from pytest import MonkeyPatch
 from sqlalchemy import text
 
+import link_guardian.db as database_module
 from link_guardian.db import (
     DatabaseSchemaError,
     RepositoryRevisionState,
     create_engine,
+    load_repository_revision_state,
     validate_database_schema,
     validate_revision_state,
 )
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 async def _replace_database_revision(database_url: str, revision: str | None) -> None:
@@ -68,3 +76,22 @@ def test_multiple_repository_heads_are_rejected() -> None:
 
     with pytest.raises(DatabaseSchemaError, match="heads.*alembic upgrade head"):
         validate_revision_state(["head_a"], state)
+
+
+def test_repository_revision_uses_explicit_alembic_config_in_installed_layout(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    deployment_root = tmp_path / "app"
+    deployment_root.mkdir()
+    shutil.copy2(_PROJECT_ROOT / "alembic.ini", deployment_root / "alembic.ini")
+    shutil.copytree(_PROJECT_ROOT / "migrations", deployment_root / "migrations")
+
+    monkeypatch.setattr(database_module, "_PROJECT_ROOT", tmp_path / "site-packages")
+    monkeypatch.setenv("ALEMBIC_CONFIG", str(deployment_root / "alembic.ini"))
+    monkeypatch.chdir(tmp_path)
+
+    state = load_repository_revision_state()
+
+    assert state.heads == frozenset({"20260713_01"})
+    assert "20260713_01" in state.known_revisions
