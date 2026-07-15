@@ -14,7 +14,8 @@ RUN python -m pip wheel --wheel-dir /wheels .
 FROM python:3.12-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    ALEMBIC_CONFIG=/app/alembic.ini
 
 RUN groupadd --gid 10001 linkguardian \
     && useradd --uid 10001 --gid linkguardian --create-home --shell /usr/sbin/nologin linkguardian

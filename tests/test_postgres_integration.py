@@ -44,11 +44,11 @@ def migrated_postgres_database_url(postgres_database_url: str) -> str:
     return postgres_database_url
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 async def postgres_engine(
     migrated_postgres_database_url: str,
 ) -> AsyncIterator[AsyncEngine]:
-    """Provide one engine and clean only rows in the explicitly configured test database."""
+    """Keep each engine inside the event loop owned by its individual test."""
 
     engine = create_engine(migrated_postgres_database_url)
     async with engine.begin() as connection:
