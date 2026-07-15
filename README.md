@@ -11,6 +11,7 @@
   <img src="https://img.shields.io/badge/FastAPI-Pydantic-009688?logo=fastapi&logoColor=white" alt="FastAPI and Pydantic">
   <img src="https://img.shields.io/badge/tests-pytest-0A9EDC?logo=pytest&logoColor=white" alt="pytest">
   <img src="https://img.shields.io/badge/types-mypy-2A6DB2" alt="mypy strict">
+  <a href="https://github.com/akiamuradev/link-guardian/actions/workflows/ci.yml"><img src="https://github.com/akiamuradev/link-guardian/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
 </p>
 
 Link Guardian — локальный анализатор URL, который объединяет детерминированный
@@ -30,7 +31,7 @@ Link Guardian — локальный анализатор URL, который о
 - Не выполняет JavaScript, не запускает файлы и не скачивает тело ответа.
 - По умолчанию работает без API-ключей через детерминированный mock provider; URLhaus
   подключается явно и опционально.
-- Сохраняет результаты в SQLite через SQLAlchemy и Alembic.
+- Сохраняет результаты в SQLite или PostgreSQL через SQLAlchemy и Alembic.
 
 ## О проекте
 
@@ -47,7 +48,7 @@ Link Guardian — локальный анализатор URL, который о
 4. получает нормализованный `ReputationResult` от выбранного provider;
 5. передаёт сигналы отдельному `ScoringEngine`;
 6. формирует score, verdict и отсортированные reasons;
-7. сохраняет результат и redirect chain в SQLite.
+7. сохраняет результат и redirect chain в настроенную SQL-базу.
 
 По умолчанию используется полностью локальный mock provider. Опциональный адаптер URLhaus
 проверяет конкретный уже нормализованный URL через официальный API и не загружает payloads.
@@ -57,7 +58,7 @@ Link Guardian — локальный анализатор URL, который о
 
 - Python 3.12+, FastAPI и Pydantic v2.
 - Конфигурацию через `pydantic-settings` и `.env`.
-- SQLAlchemy 2, асинхронные сессии, SQLite и repository pattern.
+- SQLAlchemy 2, асинхронные сессии, SQLite/PostgreSQL и repository pattern.
 - Alembic как единственный механизм изменения рабочей схемы БД.
 - Асинхронный HTTP-клиент на HTTPX/httpcore.
 - Единый `NormalizedUrl` flow с SHA-256 канонического URL.
@@ -173,7 +174,7 @@ reputation results и сведения о полноте анализа. Score �
 | Backend | Python 3.12+, FastAPI, Pydantic v2, pydantic-settings |
 | Network | HTTPX AsyncClient, httpcore, dnspython |
 | URL analysis | tldextract, IDNA processing, `ipaddress` |
-| Data | SQLite, SQLAlchemy 2, aiosqlite, Alembic |
+| Data | SQLite/PostgreSQL, SQLAlchemy 2, aiosqlite, asyncpg, Alembic |
 | Frontend | HTML, CSS, vanilla JavaScript |
 | Quality | pytest, pytest-asyncio, respx, Ruff, mypy strict |
 
@@ -250,6 +251,119 @@ uvicorn link_guardian.main:app --reload
 - Swagger UI: `http://127.0.0.1:8000/docs`;
 - OpenAPI schema: `http://127.0.0.1:8000/openapi.json`;
 - health check: `http://127.0.0.1:8000/health`.
+
+## Database
+
+Link Guardian использует единый асинхронный SQLAlchemy repository для SQLite и PostgreSQL.
+Конкретная СУБД выбирается только через `DATABASE_URL`; сервисный слой и публичный API от неё
+не зависят.
+
+SQLite остаётся простым локальным вариантом и используется обычным test suite:
+
+```env
+DATABASE_URL=sqlite+aiosqlite:///./link_guardian.db
+```
+
+Для production рекомендуется PostgreSQL с асинхронным драйвером `asyncpg`:
+
+```env
+DATABASE_URL=postgresql+asyncpg://link_guardian:change-me@localhost:5432/link_guardian
+```
+
+Пароль нужно задавать только через environment или локальный `.env`; его нельзя коммитить.
+Production и test databases должны быть разными. HTTP-приложение не создаёт схему и не
+запускает migrations автоматически — для обеих СУБД используется Alembic:
+
+```bash
+alembic upgrade head
+alembic current
+alembic heads
+```
+
+Обычные быстрые тесты используют временные SQLite-файлы:
+
+```bash
+pytest
+```
+
+PostgreSQL integration tests являются opt-in. Укажите URL только отдельной тестовой базы и
+запустите marker:
+
+```bash
+LINK_GUARDIAN_TEST_POSTGRES_DATABASE_URL=postgresql+asyncpg://user:password@localhost:5432/link_guardian_test pytest -m postgres
+```
+
+Если переменная отсутствует, PostgreSQL-тесты корректно пропускаются и не пытаются брать
+production `DATABASE_URL`. Они применяют migrations и очищают только строки таблицы
+`analyses` в явно указанной тестовой базе; саму базу и таблицы не удаляют.
+
+Контейнерный локальный запуск PostgreSQL и приложения описан ниже.
+
+## Docker Compose
+
+Для контейнерного запуска нужны Docker Engine или Docker Desktop с поддержкой Compose v2.
+Скопируйте шаблон конфигурации и замените локальный PostgreSQL password:
+
+```bash
+cp .env.example .env
+```
+
+PowerShell:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Для Compose в `.env` должны быть настроены `POSTGRES_DB`, `POSTGRES_USER`,
+`POSTGRES_PASSWORD` и внутренний URL с hostname `db`:
+
+```env
+DATABASE_URL=postgresql+asyncpg://link_guardian:change-me@db:5432/link_guardian
+```
+
+Не используйте `change-me` вне одноразовой локальной проверки. `.env` исключён из Git.
+Настройки URLhaus также читаются из этого файла: default `mock` не требует ключа, а для
+`urlhaus` нужен собственный `LINK_GUARDIAN_URLHAUS_AUTH_KEY`.
+
+Запуск и проверка состояния:
+
+```bash
+docker compose up --build
+docker compose ps
+```
+
+Основной `compose.yaml` содержит два сервиса:
+
+- `db` — официальный PostgreSQL image, healthcheck через `pg_isready` и named volume
+  `postgres_data`; порт PostgreSQL на host не публикуется;
+- `app` — non-root FastAPI image; ожидает healthy PostgreSQL, применяет
+  `alembic upgrade head`, затем запускает Uvicorn на `0.0.0.0:8000` без reload.
+
+App healthcheck использует Python standard library и `GET /health`. Наружу публикуется только
+`http://127.0.0.1:8000` через mapping `8000:8000`.
+
+Просмотр логов и остановка:
+
+```bash
+docker compose logs -f app
+docker compose down
+```
+
+Обычный `docker compose down` сохраняет named volume и данные PostgreSQL. Команда ниже
+удаляет volume и все локальные PostgreSQL-данные — используйте её только осознанно:
+
+```bash
+docker compose down -v
+```
+
+SQLite остаётся default для запуска вне Compose и для быстрого test suite. PostgreSQL
+integration tests требуют отдельной тестовой базы; рабочую Compose database нельзя
+использовать для очистительных тестов.
+
+Entrypoint с migrations подходит для одного app container. При горизонтальном
+масштабировании нельзя запускать migrations конкурентно из каждой replica: в production их
+следует вынести в отдельную release job. Production credentials нужно хранить в secret
+manager или платформенном хранилище секретов, а не в `.env` или image layers.
 
 ## Real reputation provider: URLhaus
 
@@ -366,6 +480,41 @@ alembic heads
 SQLite repository, Alembic revisions, DNS policy, redirect errors, DNS rebinding,
 фактический pinned TCP destination, Host, TLS SNI и certificate verification.
 
+## Continuous Integration
+
+Workflow `CI` запускается при push и pull request в `main`, а также вручную через
+`workflow_dispatch`. Изменения только Markdown-документации и каталога `docs/` не запускают
+CI. Для каждой ветки новый запуск отменяет предыдущий незавершённый запуск этой же ветки.
+
+CI разделён на независимые проверки:
+
+- `Quality` — Ruff lint, проверка форматирования и `mypy --strict` на Python 3.12;
+- `SQLite tests` — полный pytest с изолированными SQLite fixtures и mock reputation provider;
+- `PostgreSQL integration` — PostgreSQL 17 service container, `alembic upgrade head`, проверка
+  revision и тесты с маркером `postgres`;
+- `Docker smoke test` — сборка image, проверка non-root UID, запуск Compose, `/health`, OpenAPI
+  и Alembic внутри app container.
+
+URLhaus в CI не вызывается: jobs явно используют mock provider и не требуют Auth-Key.
+Workflow имеет только разрешение `contents: read`, не публикует Docker image и не содержит
+production credentials. Compose использует одноразовые тестовые значения и удаляет свои
+контейнеры и volume после проверки.
+
+Основные проверки можно повторить локально:
+
+```bash
+pytest
+ruff check .
+ruff format --check src tests
+mypy --strict src
+docker build -t link-guardian:local .
+docker compose config --quiet
+```
+
+Для Compose требуется настроенный локальный `.env`, описанный в разделе Docker Compose.
+PostgreSQL integration tests требуют отдельной тестовой базы и переменной
+`LINK_GUARDIAN_TEST_POSTGRES_DATABASE_URL`.
+
 ## Границы безопасности
 
 - Анализируются только HTTP(S) URL.
@@ -390,7 +539,9 @@ SQLite repository, Alembic revisions, DNS policy, redirect errors, DNS rebinding
 - Сетевая проверка анализирует заголовки и redirect metadata, а не содержимое страницы.
 - При нескольких разрешённых публичных IP используется первый адрес после
   детерминированной сортировки; fallback на следующий IP не выполняется.
-- Проект предназначен для локального запуска и не содержит Docker или CI-конфигурации.
+- Compose предназначен для локальной разработки, а не является готовой production platform.
+- Результат GitHub Actions зависит от доступности GitHub-hosted runners, container registry
+  и загрузки Python/Docker dependencies.
 - `low_risk` нельзя интерпретировать как разрешение доверять ссылке или открывать её.
 
 ## Лицензия
@@ -404,7 +555,7 @@ SQLite repository, Alembic revisions, DNS policy, redirect errors, DNS rebinding
 Link Guardian is a local, explainable HTTP(S) URL risk analyzer built with Python,
 FastAPI, SQLAlchemy and HTTPX. It combines canonical URL normalization, deterministic
 lexical findings, an SSRF-hardened IP-pinned HTTP client, a configurable scoring engine,
-mock/disabled reputation modes, an optional URLhaus adapter and SQLite analysis history.
+mock/disabled reputation modes, an optional URLhaus adapter and SQLite/PostgreSQL history.
 
 It is not antivirus software and does not guarantee that a URL is safe. A `low_risk`
 verdict only means that the checks performed by this version did not identify strong

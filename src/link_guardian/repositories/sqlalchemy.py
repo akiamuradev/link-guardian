@@ -48,9 +48,10 @@ class SQLAlchemyAnalysisRepository:
             checked_at=result.checked_at,
         )
         async with self._session_factory() as session:
-            session.add(record)
-            await session.commit()
-            await session.refresh(record)
+            async with session.begin():
+                session.add(record)
+                await session.flush()
+                await session.refresh(record)
         return result.model_copy(update={"id": record.id})
 
     async def get(self, analysis_id: int) -> AnalysisResult | None:

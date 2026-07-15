@@ -8,6 +8,7 @@ from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import Connection, inspect
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -116,8 +117,10 @@ async def validate_database_schema(
 
 
 def create_engine(database_url: str) -> AsyncEngine:
-    """Create an async SQLAlchemy engine for the configured database."""
+    """Create one async engine with conservative dialect-specific options."""
 
+    if make_url(database_url).get_backend_name() == "postgresql":
+        return create_async_engine(database_url, pool_pre_ping=True)
     return create_async_engine(database_url)
 
 
